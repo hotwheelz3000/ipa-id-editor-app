@@ -1,7 +1,7 @@
 name: Build IPA
 
 # Every branch builds, so compile errors show up before main. Only main
-# publishes the "latest" release; a branch build keeps its IPA as a run
+# publishes the "latest" release (older builds stay as their own releases); a branch build keeps its IPA as a run
 # artifact. Dependabot branches don't build (they open PRs instead). Pushes
 # that only change docs or Claude skills don't build either.
 on:
@@ -335,6 +335,20 @@ jobs:
           } > release-notes.txt
           assets=("xtool/$file.ipa" "xtool/source.json")
           [ -f xtool/AppIcon.png ] && assets+=("xtool/AppIcon.png")
+          # Keep every build: before "latest" is replaced, its IPA moves into a
+          # permanent release named after the file (e.g. App-1.0-2), never deleted.
+          mkdir -p previous-build
+          if gh release download latest -p '*.ipa' -D previous-build 2>/dev/null; then
+            for ipa in previous-build/*.ipa; do
+              [ -f "$ipa" ] || continue
+              name=$(basename "$ipa" .ipa)
+              [ "$name" = "$file" ] && continue
+              if ! gh release view "$name" > /dev/null 2>&1; then
+                gh release create "$name" "$ipa" --title "$name" \
+                  --notes "Earlier build, kept for download." --latest=false
+              fi
+            done
+          fi
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest "${assets[@]}" \
             --title "$title" \
