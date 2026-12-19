@@ -1,1 +1,1 @@
-Remove entitlements before signing: the app now lists the entitlements an IPA asks for, marks the ones your provisioning profile doesn't allow (like Declared Age Range) and removes them from the exported copy, so the signed app installs. Import saved profiles again so it can compare them.
+First build of IPA ID Editor: import a provisioning profile, change an IPA's bundle ID, optionally turn on file sharing, and export a copy for signing.

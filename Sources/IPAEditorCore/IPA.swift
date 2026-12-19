@@ -11,8 +11,6 @@ public struct AppInfo: Sendable {
     public let openInPlace: Bool
     public let hasEmbeddedTargets: Bool
     public let embeddedEntitlements: MemoryEntitlements?
-    /// Entitlement names found in the app and its extensions; nil if unreadable.
-    public let entitlementKeys: [String]?
 }
 public struct MemoryEntitlements: Sendable {
     public let increasedMemory: Bool
@@ -22,12 +20,10 @@ public struct ExportOptions: Sendable {
     public let bundleID: String
     public let enableFileSharing: Bool
     public let profile: Profile?
-    public let removeEntitlements: Set<String>
-    public init(bundleID: String, enableFileSharing: Bool, profile: Profile?, removeEntitlements: Set<String> = []) {
+    public init(bundleID: String, enableFileSharing: Bool, profile: Profile?) {
         self.bundleID = bundleID
         self.enableFileSharing = enableFileSharing
         self.profile = profile
-        self.removeEntitlements = removeEntitlements.subtracting(EntitlementEditor.identityKeys)
     }
 }
 public enum IPAEditor {
@@ -66,27 +62,86 @@ public enum IPAEditor {
         guard entries.count == 1, let main = entries.first else { throw EditorError.invalidIPA }
         return (main, nested)
     }
-    /// Executables of the main app and any nested apps or extensions.
-    private static func executablePaths(_ archive: Archive, mainPlist: String) throws -> [String] {
-        var paths: [String] = []
-        for entry in archive where entry.type == .file && entry.path.hasPrefix("Payload/") && entry.path.hasSuffix("/Info.plist") {
-            let folder = (entry.path as NSString).deletingLastPathComponent
-            guard entry.path == mainPlist || folder.hasSuffix(".appex") || (folder.hasSuffix(".app") && folder.split(separator: "/").count > 2) else { continue }
-            guard let p = try? plist(archive, entry), let exe = p["CFBundleExecutable"] as? String,
-                  !exe.isEmpty, !exe.contains("/"), !exe.contains("\\"), exe != ".", exe != ".." else { continue }
-            let path = folder + "/" + exe
-            if archive[path]?.type == .file { paths.append(path) }
-        }
-        return paths
-    }
-    private static func withExtracted<T>(_ archive: Archive, _ path: String, _ body: (URL) throws -> T) -> T? {
+    private static func readEntitlements(archive: Archive, path: String) -> MemoryEntitlements? {
         guard let entry = archive[path], entry.type == .file, entry.uncompressedSize < 700_000_000 else { return nil }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }
         do {
             _ = try archive.extract(entry, to: temp)
-            return try body(temp)
+            let file = try FileHandle(forReadingFrom: temp)
+            defer { try? file.close() }
+            let end = try file.seekToEnd()
+            func read(_ offset: UInt64, _ count: Int) throws -> [UInt8] {
+                guard count >= 0, offset <= end, UInt64(count) <= end - offset else { throw EditorError.invalidIPA }
+                try file.seek(toOffset: offset)
+                guard let d = try file.read(upToCount: count), d.count == count else { throw EditorError.invalidIPA }
+                return Array(d)
+            }
+            func u32(_ a: [UInt8], _ i: Int, little: Bool) -> UInt32 {
+                if little { return (0..<4).reduce(0) { $0 | (UInt32(a[i+$1]) << (8*$1)) } }
+                return (0..<4).reduce(0) { ($0 << 8) | UInt32(a[i+$1]) }
+            }
+            // Scan a thin little-endian arm64 Mach-O or the first arm64 fat slice.
+            var base: UInt64 = 0
+            let initial = try read(0, 8)
+            let magic = u32(initial, 0, little: false)
+            if magic == 0xcafebabe || magic == 0xcafebabf {
+                let wide = magic == 0xcafebabf
+                let stride = wide ? 32 : 20
+                let count = Int(u32(initial, 4, little: false))
+                guard count > 0, count <= 32 else { return nil }
+                let arch = try read(8, count * stride)
+                var found = false
+                for j in 0..<count {
+                    let pos = j * stride
+                    if u32(arch, pos, little: false) == 0x0100000c {
+                        base = UInt64(u32(arch, pos+8, little: false))
+                        if wide { base = (base << 32) | UInt64(u32(arch, pos+12, little: false)) }
+                        found = true; break
+                    }
+                }
+                guard found else { return nil }
+            }
+            let header = try read(base, 32)
+            guard u32(header, 0, little: true) == 0xfeedfacf else { return nil }
+            let count = Int(u32(header, 16, little: true))
+            let length = Int(u32(header, 20, little: true))
+            guard count <= 10000, length <= 4_000_000 else { return nil }
+            let cmds = try read(base+32, length)
+            var i = 0
+            for _ in 0..<count {
+                guard i+8 <= cmds.count else { return nil }
+                let kind = u32(cmds, i, little: true)
+                let size = Int(u32(cmds, i+4, little: true))
+                guard size >= 8, size <= cmds.count-i else { return nil }
+                if kind == 0x1d, size >= 16 {
+                    let start = UInt64(u32(cmds, i+8, little: true))
+                    let len = Int(u32(cmds, i+12, little: true))
+                    guard len >= 12, len <= 16_000_000 else { return nil }
+                    let sig = try read(base+start, len)
+                    guard u32(sig, 0, little: false) == 0xfade0cc0 else { return nil }
+                    let blobs = Int(u32(sig, 8, little: false))
+                    guard blobs <= 1024, 12+8*blobs <= sig.count else { return nil }
+                    for k in 0..<blobs {
+                        let slot = 12+8*k
+                        guard u32(sig, slot, little: false) == 5 else { continue }
+                        let loc = Int(u32(sig, slot+4, little: false))
+                        guard loc <= sig.count-8, u32(sig, loc, little: false) == 0xfade7171 else { return nil }
+                        let blobLen = Int(u32(sig, loc+4, little: false))
+                        guard blobLen >= 8, blobLen <= sig.count-loc else { return nil }
+                        var bytes = Data(sig[(loc+8)..<(loc+blobLen)])
+                        while bytes.last == 0 { bytes.removeLast() }
+                        guard let dict = try PropertyListSerialization.propertyList(from: bytes, options: [], format: nil) as? [String: Any] else { return nil }
+                        return MemoryEntitlements(
+                            increasedMemory: dict["com.apple.developer.kernel.increased-memory-limit"] as? Bool ?? false,
+                            extendedAddressing: dict["com.apple.developer.kernel.extended-virtual-addressing"] as? Bool ?? false
+                        )
+                    }
+                }
+                i += size
+            }
         } catch { return nil }
+        return nil
     }
     public static func inspect(_ url: URL, includeSignature: Bool = true) throws -> AppInfo {
         let archive = try Archive(url: url, accessMode: .read)
@@ -99,29 +154,13 @@ public enum IPAEditor {
         else { throw EditorError.invalidIPA }
         let execPath = (entry.path as NSString).deletingLastPathComponent + "/" + executable
         guard archive[execPath]?.type == .file else { throw EditorError.missingExecutable }
-        var mainEntitlements: [String: Any]?
-        var keys: Set<String>?
-        if includeSignature {
-            mainEntitlements = withExtracted(archive, execPath) { EntitlementEditor.read($0) } ?? nil
-            if let mainEntitlements { keys = Set(mainEntitlements.keys) }
-            for path in try executablePaths(archive, mainPlist: entry.path) where path != execPath {
-                if let dict = withExtracted(archive, path, { EntitlementEditor.read($0) }) ?? nil {
-                    keys = (keys ?? []).union(dict.keys)
-                }
-            }
-        }
         return AppInfo(name: p["CFBundleDisplayName"] as? String ?? p["CFBundleName"] as? String ?? "App",
                        bundleID: id, version: p["CFBundleShortVersionString"] as? String ?? "Unknown",
                        build: p["CFBundleVersion"] as? String ?? "Unknown", plistPath: entry.path,
                        fileSharing: p["UIFileSharingEnabled"] as? Bool ?? false,
                        openInPlace: p["LSSupportsOpeningDocumentsInPlace"] as? Bool ?? false,
                        hasEmbeddedTargets: nested,
-                       embeddedEntitlements: mainEntitlements.map {
-                           MemoryEntitlements(
-                               increasedMemory: $0["com.apple.developer.kernel.increased-memory-limit"] as? Bool ?? false,
-                               extendedAddressing: $0["com.apple.developer.kernel.extended-virtual-addressing"] as? Bool ?? false)
-                       },
-                       entitlementKeys: keys?.sorted())
+                       embeddedEntitlements: includeSignature ? readEntitlements(archive: archive, path: execPath) : nil)
     }
     public static func export(input: URL, output: URL, options: ExportOptions) throws {
         guard input.standardizedFileURL != output.standardizedFileURL, !FileManager.default.fileExists(atPath: output.path) else { throw EditorError.verificationFailed }
@@ -133,9 +172,7 @@ public enum IPAEditor {
             guard p.authorizes(newID) else { throw EditorError.profileMismatch }
         }
         if original.hasEmbeddedTargets, newID != original.bundleID { throw EditorError.embeddedExtensions }
-        let removals = options.removeEntitlements
-        guard newID != original.bundleID || !removals.isEmpty
-                || (options.enableFileSharing && (!original.fileSharing || !original.openInPlace)) else { throw EditorError.noChanges }
+        guard newID != original.bundleID || (options.enableFileSharing && (!original.fileSharing || !original.openInPlace)) else { throw EditorError.noChanges }
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -146,7 +183,6 @@ public enum IPAEditor {
             if let disk, size > 0, disk < Int64(size) * 3 + 50_000_000 { throw EditorError.insufficientSpace }
             try fm.copyItem(at: input, to: output)
             let before = try entryInventory(input)
-            var changed: Set<String> = [original.plistPath]
             // Scope the archive so its file handle closes before reopening to validate.
             do {
                 let archive = try Archive(url: output, accessMode: .update)
@@ -165,29 +201,13 @@ public enum IPAEditor {
                 try newBytes.write(to: plistURL)
                 try archive.remove(entry)
                 try archive.addEntry(with: original.plistPath, relativeTo: staging, compressionMethod: .deflate)
-                if !removals.isEmpty {
-                    for path in try executablePaths(archive, mainPlist: original.plistPath) {
-                        guard let exeEntry = archive[path] else { continue }
-                        let exeURL = staging.appendingPathComponent(path)
-                        try fm.createDirectory(at: exeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        _ = try archive.extract(exeEntry, to: exeURL)
-                        guard try EntitlementEditor.remove(removals, from: exeURL) else { continue }
-                        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
-                        try archive.remove(exeEntry)
-                        try archive.addEntry(with: path, relativeTo: staging, compressionMethod: .deflate)
-                        changed.insert(path)
-                    }
-                }
             }
             let after = try entryInventory(output)
             guard Set(before.keys) == Set(after.keys) else { throw EditorError.verificationFailed }
-            for k in before.keys where !changed.contains(k) {
+            for k in before.keys where k != original.plistPath {
                 guard before[k] == after[k] else { throw EditorError.verificationFailed }
             }
-            let check = try inspect(output, includeSignature: !removals.isEmpty)
-            if !removals.isEmpty, let left = check.entitlementKeys, !removals.isDisjoint(with: left) {
-                throw EditorError.verificationFailed
-            }
+            let check = try inspect(output, includeSignature: false)
             guard check.bundleID == newID,
                   !options.enableFileSharing || (check.fileSharing && check.openInPlace) else { throw EditorError.verificationFailed }
         } catch {

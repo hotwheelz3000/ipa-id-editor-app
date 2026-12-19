@@ -10,7 +10,6 @@ struct ContentView: View {
     @State private var appInfo: AppInfo?
     @State private var proposedID = ""
     @State private var enableSharing = false
-    @State private var removeKeys: Set<String> = []
     @State private var exportedURL: URL?
     @State private var isImporting = false
     @State private var importKind: ImportKind = .ipa
@@ -28,7 +27,7 @@ struct ContentView: View {
         guard FileManager.default.fileExists(atPath: inputURL.path) else { return false }
         if let profile, profile.isExpired || !profile.authorizes(bundleID) { return false }
         if appInfo.hasEmbeddedTargets && bundleID != appInfo.bundleID { return false }
-        return bundleID != appInfo.bundleID || !removeKeys.isEmpty || (enableSharing && (!appInfo.fileSharing || !appInfo.openInPlace))
+        return bundleID != appInfo.bundleID || (enableSharing && (!appInfo.fileSharing || !appInfo.openInPlace))
     }
 
     var body: some View {
@@ -48,7 +47,7 @@ struct ContentView: View {
                     }
                     profileSection
                     ipaSection
-                    if let info = appInfo { editSection(info); removalSection(info); entitlementSection(info); exportSection }
+                    if let info = appInfo { editSection(info); entitlementSection(info); exportSection }
                     if let busy {
                         HStack(spacing: 14) {
                             ProgressView().tint(accent)
@@ -200,49 +199,6 @@ struct ContentView: View {
         }
     }
 
-    private func removalSection(_ a: AppInfo) -> some View {
-        let keys = (a.entitlementKeys ?? []).filter { !EntitlementEditor.identityKeys.contains($0) }
-        let unsupported = Set(profile?.unsupported(keys) ?? [])
-        return panel {
-            Label("Entitlements", systemImage: "checklist").font(.headline)
-            if a.entitlementKeys == nil {
-                Text("Could not read this app's entitlements.").font(.subheadline).foregroundStyle(.secondary)
-            } else if keys.isEmpty {
-                Text("This app asks for no special entitlements.").font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                if let p = profile, p.entitlementKeys == nil {
-                    Label("Import this profile again so the app can spot entitlements it doesn't allow.", systemImage: "arrow.clockwise")
-                        .font(.footnote).foregroundStyle(.orange)
-                } else if !unsupported.isEmpty {
-                    Label("\(unsupported.count) not allowed by your profile. Remove them so the app installs.", systemImage: "exclamationmark.triangle")
-                        .font(.subheadline).foregroundStyle(.orange)
-                } else if profile != nil {
-                    Label("All allowed by your profile", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline).foregroundStyle(.green)
-                }
-                ForEach(keys, id: \.self) { key in
-                    Toggle(isOn: Binding(
-                        get: { removeKeys.contains(key) },
-                        set: { on in
-                            if on { removeKeys.insert(key) } else { removeKeys.remove(key) }
-                            exportedURL = nil
-                        })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(key).font(.system(.caption, design: .monospaced)).lineLimit(2)
-                            if unsupported.contains(key) {
-                                Text("Not in profile").font(.caption2.bold()).foregroundStyle(.orange)
-                            }
-                        }
-                    }
-                    .tint(.red).frame(minHeight: 44)
-                    .accessibilityLabel("Remove \(key)")
-                }
-                Text("Turned-on entitlements are removed from the app before signing. Features that rely on them won't work.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private func entitlementSection(_ a: AppInfo) -> some View {
         panel {
             Label("Memory entitlements", systemImage: "memorychip").font(.headline)
@@ -300,11 +256,7 @@ struct ContentView: View {
     private func applyProfile() {
         if let profile, !profile.isWildcard { proposedID = profile.bundlePattern }
         else if let appInfo { proposedID = appInfo.bundleID }
-        selectUnsupported()
         exportedURL = nil
-    }
-    private func selectUnsupported() {
-        removeKeys = Set(profile?.unsupported(appInfo?.entitlementKeys ?? []) ?? [])
     }
     private static func loadProfiles() -> [Profile] {
         guard let raw = UserDefaults.standard.data(forKey: "ipa-profile-metadata-v1") else { return [] }
@@ -360,7 +312,6 @@ struct ContentView: View {
                 proposedID = result.1.bundleID
                 if let profile, !profile.isWildcard { proposedID = profile.bundlePattern }
                 enableSharing = false; exportedURL = nil
-                selectUnsupported()
             } catch { notice = error.localizedDescription }
             busy = nil
         }
@@ -368,7 +319,7 @@ struct ContentView: View {
     private func export() {
         guard valid, let input = inputURL else { return }
         busy = "Creating and verifying modified IPA…"; exportedURL = nil
-        let options = ExportOptions(bundleID: bundleID, enableFileSharing: enableSharing, profile: profile, removeEntitlements: removeKeys)
+        let options = ExportOptions(bundleID: bundleID, enableFileSharing: enableSharing, profile: profile)
         let root = workspace
         Task {
             do {
@@ -392,6 +343,6 @@ struct ContentView: View {
     }
     private func clearWorkspace() {
         try? FileManager.default.removeItem(at: workspace)
-        inputURL = nil; appInfo = nil; exportedURL = nil; proposedID = ""; enableSharing = false; removeKeys = []
+        inputURL = nil; appInfo = nil; exportedURL = nil; proposedID = ""; enableSharing = false
     }
 }

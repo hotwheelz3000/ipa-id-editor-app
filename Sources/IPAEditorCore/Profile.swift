@@ -3,7 +3,7 @@ import Foundation
 public enum EditorError: LocalizedError {
     case invalidProfile, invalidIPA, invalidID, invalidArchivePath, duplicateEntry
     case embeddedExtensions, profileMismatch, expiredProfile, verificationFailed, missingExecutable
-    case insufficientSpace, unsupportedFile, noChanges, entitlementsUnreadable
+    case insufficientSpace, unsupportedFile, noChanges
     public var errorDescription: String? {
         switch self {
         case .invalidProfile: return "Could not read a provisioning profile. Select a .mobileprovision file, not the certificate or ZIP."
@@ -19,7 +19,6 @@ public enum EditorError: LocalizedError {
         case .insufficientSpace: return "There is not enough free storage. Allow about three times the IPA size for working copies and export."
         case .unsupportedFile: return "Choose an IPA or .mobileprovision file."
         case .noChanges: return "No changes were requested."
-        case .entitlementsUnreadable: return "Could not edit this app's entitlements. The original was not modified."
         }
     }
 }
@@ -33,17 +32,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public let expires: Date?
     public let increasedMemory: Bool
     public let extendedAddressing: Bool
-    /// All entitlement names the profile allows. Nil for profiles saved by version 1.0.
-    public let entitlementKeys: [String]?
     public var isWildcard: Bool { bundlePattern.contains("*") }
     public var isExpired: Bool { expires.map { $0 <= Date() } ?? false }
-    /// Entitlements the app asks for that this profile doesn't allow, or nil if
-    /// the profile was saved without its entitlement list.
-    public func unsupported(_ appKeys: [String]) -> [String]? {
-        guard let entitlementKeys else { return nil }
-        let allowed = Set(entitlementKeys)
-        return appKeys.filter { !allowed.contains($0) && !EntitlementEditor.identityKeys.contains($0) }
-    }
     public func authorizes(_ bundleID: String) -> Bool {
         if bundlePattern == "*" { return true }
         if bundlePattern.hasSuffix(".*") {
@@ -82,8 +72,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             bundlePattern: pattern,
             expires: values["ExpirationDate"] as? Date,
             increasedMemory: ent["com.apple.developer.kernel.increased-memory-limit"] as? Bool ?? false,
-            extendedAddressing: ent["com.apple.developer.kernel.extended-virtual-addressing"] as? Bool ?? false,
-            entitlementKeys: ent.keys.sorted()
+            extendedAddressing: ent["com.apple.developer.kernel.extended-virtual-addressing"] as? Bool ?? false
         )
     }
 
