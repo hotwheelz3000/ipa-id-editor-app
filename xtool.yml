@@ -7,3 +7,5 @@ product: IPAIDEditor
 # app's version (change it by hand for a new version); the Build IPA workflow
 # sets CFBundleVersion to the build number automatically.
 infoPath: IPAIDEditor-Info.plist
+# 1024x1024 PNG app icon.
+iconPath: Resources/AppIcon.png
