@@ -4,7 +4,7 @@ import AppCore
 #endif
 
 @main
-struct MyAppApp: App {
+struct IPAIDEditorApp: App {
     init() {
         #if canImport(AppCore)
         // Proves the Rust core is linked. Remove once the app calls it for real.

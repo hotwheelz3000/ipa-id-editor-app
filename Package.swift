@@ -30,7 +30,7 @@ let rustTargets: [Target] = hasRust ? [
 ] : []
 
 let package = Package(
-    name: "MyApp",
+    name: "IPAIDEditor",
     defaultLocalization: "en",
     platforms: [
         .iOS(.v17),
@@ -40,23 +40,37 @@ let package = Package(
         // An xtool project should contain exactly one library product,
         // representing the main app.
         .library(
-            name: "MyApp",
-            targets: ["MyApp"]
+            name: "IPAIDEditor",
+            targets: ["IPAIDEditor"]
         ),
     ],
     dependencies: [
         // Generates typed Swift (L10n.helloWorld) from the strings in
         // Sources/<App>/Resources at build time. Config: Sources/<App>/swiftgen.yml.
         .package(url: "https://github.com/SwiftGen/SwiftGenPlugin", from: "6.6.2"),
+        // Reads and rewrites the IPA (zip) archives.
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.20"),
     ],
     targets: rustTargets + [
+        // IPA and provisioning-profile logic, kept apart from the UI so it can be tested.
         .target(
-            name: "MyApp",
-            dependencies: hasRust ? ["AppCore"] : [],
+            name: "IPAEditorCore",
+            dependencies: [.product(name: "ZIPFoundation", package: "ZIPFoundation")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "IPAEditorCoreTests",
+            dependencies: ["IPAEditorCore", .product(name: "ZIPFoundation", package: "ZIPFoundation")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "IPAIDEditor",
+            dependencies: hasRust ? ["IPAEditorCore", "AppCore"] : ["IPAEditorCore"],
             exclude: ["swiftgen.yml"],
             resources: [
                 .process("Resources"),
             ],
+            swiftSettings: [.swiftLanguageMode(.v5)],
             plugins: [
                 .plugin(name: "SwiftGenPlugin", package: "SwiftGenPlugin"),
             ]
