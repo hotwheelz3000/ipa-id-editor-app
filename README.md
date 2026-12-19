@@ -5,9 +5,12 @@ An iPhone app (SwiftUI, iOS 17+, built with xtool) that edits an IPA before you 
 - Import a `.mobileprovision` file and read its allowed bundle ID (explicit or wildcard), expiry and memory entitlements.
 - Choose an IPA from Files and see its name, version, bundle ID and the memory entitlements in its original signature.
 - Change the bundle ID (match the profile or type one), and optionally turn on file sharing (`UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`).
-- Export a new IPA. Only the main app's `Info.plist` changes; every other file is checked against the original. The original is never touched.
+- Remove entitlements the profile doesn't allow (for example `com.apple.developer.declared-age-range`), so the signed app installs. The app lists every entitlement in the IPA and pre-selects the ones missing from the profile; features that need a removed entitlement won't work.
+- Export a new IPA. Only the main app's `Info.plist` (and, when removing entitlements, the app and extension executables) changes; every other file is checked against the original. The original is never touched.
 
 Then sign the exported IPA in Feather or Signulous. Editing `Info.plist` breaks the old signature, so re-signing is required.
+
+Removing entitlements edits them inside the old code signature, which the signer then replaces. Profiles saved by version 1.0 don't include their entitlement list: import them again.
 
 Everything stays on the phone: no account, server, network, certificate or password. Only profile metadata is saved.
 

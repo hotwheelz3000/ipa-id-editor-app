@@ -17,3 +17,7 @@
   exported file on error, and sufficient disk space.
 - Test Accessibility: enable larger Dynamic Type and VoiceOver, confirm
   controls remain legible and easily actionable.
+- Import a profile, then an IPA whose signature has an entitlement the
+  profile lacks (e.g. com.apple.developer.declared-age-range). It shows as
+  "Not in profile" and is pre-selected. Export, sign with Signulous, and
+  confirm the app installs. A profile saved by 1.0 shows the re-import note.
