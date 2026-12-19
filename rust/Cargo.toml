@@ -1,0 +1,31 @@
+# Shared Rust core. This same folder is used by the iOS template
+# (my-ios-app-template) and the Android template (android-app-template), so the
+# iPhone and Android versions of an app can share one copy of their logic:
+# copy rust/ between the two repos to keep them in sync.
+[package]
+name = "app_core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# staticlib: linked into the iOS app. cdylib: the Android .so, and the
+# library uniffi-bindgen reads to write the Swift/Kotlin bindings.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+uniffi = { version = "0.33", features = ["cli"] }
+
+[profile.release]
+# Smaller, faster app code.
+lto = true
+codegen-units = 1
+opt-level = 3
+# Keep symbols: uniffi-bindgen reads its metadata from them. The app build
+# strips them later (the iOS linker, and Gradle for the Android .so).
+strip = "debuginfo"
+panic = "abort"
