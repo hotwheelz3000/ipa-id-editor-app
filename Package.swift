@@ -49,7 +49,7 @@ let package = Package(
         // Sources/<App>/Resources at build time. Config: Sources/<App>/swiftgen.yml.
         .package(url: "https://github.com/SwiftGen/SwiftGenPlugin", from: "6.6.2"),
         // Reads and rewrites the IPA (zip) archives.
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.20"),
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21"),
     ],
     targets: rustTargets + [
         // IPA and provisioning-profile logic, kept apart from the UI so it can be tested.
